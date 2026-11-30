@@ -17,7 +17,7 @@ let folderList = [];         // [{path, count}], count = bookmarks directly insi
 let folderTree = { root: { path: '', name: 'Home', count: 0, total: 0, children: [] }, nodes: new Map() };
 let rootCount = 0;
 let folderPreviews = {};     // raw subfolder path => [{url, image}], up to 4 links for its card
-let folderLinks = {};        // raw subfolder path => [{id, title, url, folderPath}], links of its subtree in row order, for the list view
+let folderLinks = {};        // raw subfolder path => [{id, title, url, folderPath}], first links of its subtree in the chosen sort order, for the list view
 let dragPayload = null;      // {type: 'bookmarks', ids} or {type: 'folder', path}
 
 // Read-only guests get no editing controls; the page leaves out their dialogs
@@ -179,12 +179,12 @@ function mosaicHtml(items) {
     return `<div class="folder-mosaic n${cells.length}">${cells.join('')}</div>`;
 }
 
-// Strip of a folder row in the list view, hidden in the grid: everything in the
-// folder's subtree, each one click away. First the folder's own links, then
-// each subfolder as a chip followed by its content, depth first, the same
-// order the server picked the links in. Subfolders open, links go straight to
-// the site; a little space separates the groups. The last chip counts what is
-// not shown; layoutPeeks() fills it in.
+// Strip of a folder row in the list view, hidden in the grid, each item one
+// click away: first the subfolders, then, as far as there is room, the links
+// of the whole subtree together in the chosen sort order (newest or most
+// visited first), as the server picked them. Subfolders open, links go
+// straight to the site; a little space separates the two groups. The last
+// chip counts what is not shown; layoutPeeks() fills it in.
 const PEEK_ITEMS = 40, PEEK_LINES = 2;
 function peekFolderHtml(c, cls) {
     const p = esc(c.path);
@@ -197,30 +197,17 @@ function peekLinkHtml(b, cls) {
     const href = /^https?:\/\//i.test(b.url) ? ` href="${esc(b.url)}" target="_blank" rel="noopener noreferrer"` : '';
     const drag = canEdit ? ` data-drag-bookmark="${id}" draggable="true"` : '';
     const icon = domain ? `<img src="${iconUrl(domain)}" alt="" loading="lazy" draggable="false">` : '<i class="bi bi-link-45deg"></i>';
-    return `<a class="peek-item${cls}"${href} data-peek-link="${id}"${drag} title="${esc(b.title)}&#10;${esc(b.url)}">${icon}<span>${esc(b.title || domain || b.url)}</span></a>`;
+    // links come from several folders, so the tooltip names the folder too
+    return `<a class="peek-item${cls}"${href} data-peek-link="${id}"${drag} title="${esc(b.title)}&#10;${esc(b.url)}&#10;${esc(b.folderPath)}">${icon}<span>${esc(b.title || domain || b.url)}</span></a>`;
 }
 function folderPeekHtml(node) {
-    const linksIn = new Map(); // folder path => its links, in the order the server sent them
-    (folderLinks[node.path] || []).forEach(b => { if (!linksIn.has(b.folderPath)) linksIn.set(b.folderPath, []); linksIn.get(b.folderPath).push(b); });
-    const seq = [];
-    (function walk(folder) {
-        for (const b of linksIn.get(folder.path) || []) {
-            if (seq.length >= PEEK_ITEMS) return;
-            seq.push({ link: b });
-        }
-        for (const c of folder.children) {
-            if (seq.length >= PEEK_ITEMS) return;
-            // a new group starts, unless the chip before is this folder's parent
-            const last = seq[seq.length - 1];
-            if (last && !(last.folder && last.folder.path === folder.path)) last.groupEnd = true;
-            seq.push({ folder: c });
-            walk(c);
-        }
-    })(node);
-    if (!seq.length) return '<div class="folder-peek"></div>';
-    const items = seq.map(it => it.folder ? peekFolderHtml(it.folder, it.groupEnd ? ' peek-group-end' : '') : peekLinkHtml(it.link, it.groupEnd ? ' peek-group-end' : ''));
+    const folders = node.children.slice(0, PEEK_ITEMS);
+    const links = (folderLinks[node.path] || []).slice(0, PEEK_ITEMS - folders.length);
+    const items = folders.map((c, i) => peekFolderHtml(c, i === folders.length - 1 && links.length ? ' peek-group-end' : ''));
+    links.forEach(b => items.push(peekLinkHtml(b, '')));
+    if (!items.length) return '<div class="folder-peek"></div>';
     items.push('<span class="peek-item peek-more" hidden></span>');
-    return `<div class="folder-peek" data-total="${countSubfolders(node) + node.total}">${items.join('')}</div>`;
+    return `<div class="folder-peek" data-total="${node.children.length + node.total}">${items.join('')}</div>`;
 }
 
 // From 576 px a strip wraps (CSS): the chips beyond its first two lines are

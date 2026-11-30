@@ -16,7 +16,7 @@ Visual Bookmarks Pro is a secure, self-hosted PHP/SQLite web application that tr
 * **Admin Batch Scanner:** A built-in dashboard tests the uptime of all saved links, force-refreshes missing screenshots, and allows you to bulk-delete dead websites with one click.
 * **Browser Integration:** Includes a simple drag-and-drop bookmarklet with a per-installation token for your browser's bookmarks bar, allowing you to save any site in one click without leaving the page.
 * **HTML Import:** Easily migrate from Chrome, Safari, Firefox, or Edge by importing your standard HTML bookmarks file; its folder structure is kept.
-* **Modern UI:** Responsive grid and compact list views, built-in dark mode toggle, and smooth loading states using Bootstrap 5. In the list view every folder is a row that already shows its links and those of its subfolders, grouped by subfolder, so you can open them without entering the folders first.
+* **Modern UI:** Responsive grid and compact list views, built-in dark mode toggle, and smooth loading states using Bootstrap 5. In the list view every folder is a row that already shows its subfolders and then the newest or most visited links from anywhere inside it, following the chosen sort order, so you can open them without entering the folders first.
 
 ## 🛠️ Prerequisites
 
