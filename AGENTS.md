@@ -23,7 +23,18 @@ A self-hosted bookmark manager in plain PHP and SQLite with a single-page client
 - `settings`: `name`, `value`; holds random per-installation secrets created by `appSecret()`, currently `bookmarklet_token` and `icon_key`
 - A folder is its full path with `/` as separator ("Music/Live/2024"), in `folders.name` and in `bookmarks.folder` alike, so a flat folder from an old database is a path with one segment. `/` is therefore not allowed inside a folder name. The root is stored as `Uncategorized` and shown as Home.
 - `ensureFolderPath()` creates missing ancestors, `repairFolderAncestors()` fills gaps when loading, `subtreeSql()` and `subtreeParams()` select a folder with everything below it, `moveFolder()` and `deleteFolder()` work on whole subtrees.
+- Renaming and moving rewrite the path prefix of every folder and link below in one transaction. Moving a folder into itself, or onto a name that already exists at the target, is refused. Deleting removes the subtree with its links in one transaction and then their preview images; the client asks first and names how many links and subfolders go with it.
 - There are no migration files: schema changes are idempotent statements (`CREATE TABLE IF NOT EXISTS`, `ALTER TABLE` inside `try`) at the top of [functions.php](functions.php). Keep it that way so existing databases upgrade themselves.
+
+
+---
+
+# Import
+`importBookmarkHtml()` reads the Netscape bookmark format that Firefox, Chrome, Edge and Safari export, in one transaction:
+- The folders of the file are recreated below `Imported` (`IMPORT_FOLDER`). The browser's own root folders, marked with `PERSONAL_TOOLBAR_FOLDER` or `UNFILED_BOOKMARKS_FOLDER` [3](https://hg.mozilla.org/mozilla-central/raw-file/tip/toolkit/components/places/BookmarkHTMLUtils.sys.mjs), add no level. Empty folders are created too, a `/` in a folder name becomes `-`, and a folder without a name is called `Unnamed`.
+- Links whose URL is already saved or appeared earlier in the file are skipped, and so are links without http or https; the result counts both.
+- `ADD_DATE` becomes `added_at`, also when an exporter writes milliseconds or microseconds, and the Firefox attribute `TAGS` becomes the tags [4](https://hg.mozilla.org/mozilla-central/raw-file/tip/toolkit/components/places/BookmarkHTMLUtils.sys.mjs). Titles and tags are escaped exactly once.
+- The import does not touch the network: links arrive without a preview, and the admin scanner fetches previews later. After an import that added links the client opens the import folder.
 
 
 ---
@@ -41,12 +52,14 @@ A self-hosted bookmark manager in plain PHP and SQLite with a single-page client
 - Two passwords in [functions.php](functions.php): `$MASTER_PASSWORD` for the admin and the optional `$VIEW_PASSWORD` for read-only guests, empty meaning no guest access. `loginRole()` maps a password to `admin` or `viewer`, the login stores it in `$_SESSION['role']`, and `sessionRole()` reads it. A session without a role counts as admin, because before the view password only the master password could open one.
 - The server enforces read-only access, the client only follows it: [api.php](api.php) refuses every action except `load` for guests, [save.php](save.php) refuses them entirely, [index.php](index.php) leaves out the editing markup and the bookmarklet token, and [icon.php](icon.php) serves guests only icons of hosts that appear among the bookmarks (`isBookmarkedHost()`), so they cannot make the server contact arbitrary sites.
 - In [app.js](app.js) `canEdit` is false when the body has the class `read-only`. It drops folder menus, checkboxes, edit buttons and drag & drop, and visits of guests are not counted. A new editing feature needs both: a check on the server and `canEdit` in the client.
+- The session cookie is `HttpOnly`, `SameSite=Lax`, and `Secure` when the request came over HTTPS, directly or according to `X-Forwarded-Proto` from a reverse proxy (`isHttps()`). The login regenerates the session ID.
+- Deleting the `bookmarklet_token` row in `settings` makes `appSecret()` create a new token; bookmarklets with the old one stop working.
 
 
 ---
 
 # Privacy and server-side fetching
-The browser must not contact any third party. There is no CDN and no favicon service, no remote preview URL ends up in the page, `<meta name="referrer" content="no-referrer">` is set, and links open with `noopener,noreferrer`. `sendPrivacyHeaders()` sends the Content-Security-Policy (`default-src 'self'`, `img-src 'self' data:`, inline scripts and styles allowed). New features have to keep this: remote images are stored locally (`storeRemoteImage()`), remote data is fetched by the server.
+The browser must not contact any third party. There is no CDN and no favicon service, no remote preview URL ends up in the page, `<meta name="referrer" content="no-referrer">` is set, and links open with `noopener,noreferrer`. `sendPrivacyHeaders()` sends the Content-Security-Policy (`default-src 'self'`, `img-src 'self' data:`, inline scripts and styles allowed). New features have to keep this: remote images are stored locally (`storeRemoteImage()`), remote data is fetched by the server. The meta element also overrides a `Referrer-Policy` header that the web server may send, because inserting it sets the document's policy [5](https://html.spec.whatwg.org/multipage/semantics.html#meta-referrer).
 
 ## Fetching
 Every server-side request goes through `fetchRemote()`:
@@ -54,24 +67,28 @@ Every server-side request goes through `fetchRemote()`:
 - Redirects are followed by hand, at most five, and every hop is checked again.
 - The connection is pinned to the checked address with `CURLOPT_RESOLVE`.
 - Size limits: page 2 MB, image 5 MB, favicon 500 KB; timeouts apply.
+- Do not call `curl_close()`: it is deprecated as of PHP 8.5 [6](https://php.watch/versions/8.5/curl_close-curl_share_close-deprecated), and the notice would end up inside the JSON responses.
 
 `FILTER_FLAG_GLOBAL_RANGE` is the reason for the minimum of PHP 8.2 [2](https://github.com/php/doc-en/blob/master/reference/filter/constants.validation.xml).
 
 ## Previews and icons
-- `createPreview()` tries, in this order: the YouTube thumbnail (`maxresdefault`, then `mqdefault`, then `hqdefault` with its black bars), the page's og:image or twitter:image, and a thum.io screenshot. thum.io also photographs error pages, so it is only used when the page answers with a status below 400, or with 403 or 429; the URL uses `noanimate/`. Without a preview the client draws a tile with the site icon, or the first letter if there is no icon.
+- `createPreview()` tries, in this order: the YouTube thumbnail (`maxresdefault` with 1280×720, missing for some videos, then `mqdefault` with 320×180, then `hqdefault` with 480×360 and black bars), the page's og:image or twitter:image, and a thum.io screenshot. thum.io also photographs error pages, so it is only used when the page answers with a status below 400, or with 403 or 429; the URL uses `noanimate/`. Without a preview the client draws a tile with the site icon, or the first letter if there is no icon.
 - `icon.php?d=<domain>&v=2` serves icons through `cachedFavicon()`. Cache file names are HMAC-SHA256 of the domain with the prefix `v2:` and the key `icon_key`; hits are kept 30 days, misses 3 days. Icons of at least 48 px declared by the home page come first, ranked by `iconRank()` (the smallest of at least 96 px, else the largest), then `/favicon.ico`, then the smaller declared icons; SVG is skipped, and at most five URLs are tried.
-- `folderPreviews()` picks up to four links for the mosaic of each folder card, in turn from each branch below the folder. `load` returns them as `folder_previews` for the first page of a folder without a search.
-- `folderLinks()` picks the first twenty links directly inside each subfolder, in the sort order of `bookmarkOrderSql()`, for the folder rows of the list view; `load` returns them as `folder_links` under the same conditions.
+- Only raster images are stored, recognised by their content (`imageExtension()`: JPEG, PNG, GIF, WebP, AVIF, ICO). SVG is refused as preview and as icon, because opened directly from this origin it could run scripts. When a new attempt fails, `refreshPreview()` keeps an existing local image but never a remote URL; remote URLs stored by older versions are never shown (`isLocalImage()` in the client) and are replaced by the admin scanner.
+- The admin scanner (`admin_list`, then `admin_process` per link) fetches each page once, refreshes its preview and fills the favicon cache. Online means an answer with a status below 400 (`fetchPageMeta()`), so sites that block server requests show up as offline.
+- `folderPreviews()` picks up to four links for the mosaic of each folder card, in turn from each branch below the folder (its own links and each subfolder with everything inside), the branch with the newest link first; within a branch links with a local image come first, then the newest. `load` returns them as `folder_previews` for the first page of a folder without a search.
+- `folderLinks()` picks up to 30 links from the subtree of each subfolder for the folder rows of the list view, in the order the row shows them: the folder's own links in the sort order of `bookmarkOrderSql()`, then each of its subfolders by name (`strnatcasecmp()`, close to the client's collator) with everything inside, depth first. Every link names its `folder`. `load` returns them as `folder_links` under the same conditions.
 
 
 ---
 
 # Client state
-- The current folder lives in the URL fragment, so reload and the back button work.
+- The current folder lives in the URL fragment, so reload and the back button work. Opening a folder by click (`navToFolder()`) starts at the top of the page; back and forward leave scrolling to the browser.
 - Kept in `localStorage`: `treeOpen` (open tree folders), `appLayout` (grid or list), `sidebarWidth` (200 to 560 px), `sortOrder` (restored only if it matches an option). Wrap new accesses in `try`/`catch`, storage can be unavailable.
 - Breakpoint 992 px (Bootstrap `lg`): above it the tree is a sticky, resizable sidebar; below it an offcanvas panel.
 - Folder mosaics are muted only inside `@media (hover: hover)`, so touch devices show them in full colour.
-- The layout class `list-view-active` sits on both `#folderGrid` and `#bookmarkGrid`. In the list view a folder card becomes a row whose `.folder-peek` strip shows its subfolders (open on click) and the links from `folder_links` (real `<a>` elements with `noopener noreferrer`; the click only counts the visit), followed by "+N more". From 576 px the strip wraps onto two lines, and `layoutPeeks()` hides the chips beyond them and counts them; it runs after rendering, on a layout switch and, one frame later, when the width of `#folderGrid` changes. Below 576 px the strip is one line to swipe through, with a fade at each edge where more follows. In the grid the strip is hidden, so its icons are not loaded; a missing icon becomes the link symbol.
+- Firefox for Android has no HTML5 drag and drop [7](https://github.com/Fyrd/caniuse/blob/main/features-json/dragndrop.json), so every move must also work without it: through the folder menu, the bulk bar or the edit dialog.
+- The layout class `list-view-active` sits on both `#folderGrid` and `#bookmarkGrid`. In the list view a folder card becomes a row whose `.folder-peek` strip shows its subtree as chips (`folderPeekHtml()`, at most 40): its own links, then each subfolder chip followed by that subfolder's content, depth first, with `.peek-group-end` adding space before each new group. Subfolder chips open the folder; link chips are real `<a>` elements with `noopener noreferrer`, whose click or middle click only counts the visit. The closing "+N more" counts every folder and link of the subtree that is not shown. The name column is as wide as the widest name or count line among the rows (`--folder-name-width`, at most 16rem), so the strips line up right after it. From 576 px the strip wraps onto two lines, and `layoutPeeks()` hides the chips beyond them and counts them; it runs after rendering, on a layout switch and, one frame later, when the width of `#folderGrid` changes. Below 576 px the strip is one line to swipe through, with a fade at each edge where more follows. In the grid the strip is hidden, so its icons are not loaded; a missing icon becomes the link symbol.
 
 
 ---
@@ -95,3 +112,8 @@ Write commit messages in English with an imperative subject line and a body that
 # Sources
 1. [php-src PR #25426: ext/filter: Fix FILTER_VALIDATE_IP range flag bypasses through IPv6 notations](https://github.com/php/php-src/pull/25426)
 2. [PHP manual source, filter validation constants: FILTER_FLAG_GLOBAL_RANGE, "Available as of PHP 8.2.0"](https://github.com/php/doc-en/blob/master/reference/filter/constants.validation.xml)
+3. [Firefox source BookmarkHTMLUtils.sys.mjs: export with PERSONAL_TOOLBAR_FOLDER and UNFILED_BOOKMARKS_FOLDER](https://hg.mozilla.org/mozilla-central/raw-file/tip/toolkit/components/places/BookmarkHTMLUtils.sys.mjs)
+4. [Firefox source BookmarkHTMLUtils.sys.mjs: attributes TAGS, ADD_DATE and LAST_MODIFIED in the export](https://hg.mozilla.org/mozilla-central/raw-file/tip/toolkit/components/places/BookmarkHTMLUtils.sys.mjs)
+5. [HTML Living Standard: meta name=referrer sets the referrer policy of the document](https://html.spec.whatwg.org/multipage/semantics.html#meta-referrer)
+6. [PHP.Watch: curl_close and curl_share_close deprecated in PHP 8.5](https://php.watch/versions/8.5/curl_close-curl_share_close-deprecated)
+7. [caniuse data on drag and drop, Firefox for Android without support](https://github.com/Fyrd/caniuse/blob/main/features-json/dragndrop.json)
