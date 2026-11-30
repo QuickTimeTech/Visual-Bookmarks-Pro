@@ -70,14 +70,7 @@ if ($action === 'load') {
         $params[] = $folder;
     }
 
-    if ($sort === 'views') {
-        $query .= " ORDER BY views DESC, added_at DESC";
-    } elseif ($sort === 'category') {
-        $query .= " ORDER BY category ASC, added_at DESC";
-    } else {
-        $query .= " ORDER BY added_at DESC";
-    }
-    
+    $query .= " ORDER BY " . bookmarkOrderSql($sort);
     $query .= " LIMIT ? OFFSET ?";
     $params[] = $limit; $params[] = $offset;
 
@@ -100,11 +93,14 @@ if ($action === 'load') {
     $folderStmt = $pdo->query("SELECT f.name, COUNT(b.id) as count FROM folders f LEFT JOIN bookmarks b ON f.name = b.folder GROUP BY f.name ORDER BY f.name ASC");
     $folders = $folderStmt->fetchAll(PDO::FETCH_ASSOC);
     $rootCount = (int)$pdo->query("SELECT COUNT(*) FROM bookmarks WHERE folder = 'Uncategorized' OR folder = '' OR folder IS NULL")->fetchColumn();
-    // Mosaic of the subfolder cards, only needed when the folder view is rebuilt
-    $previews = ($offset === 0 && $search === '') ? folderPreviews($pdo, $folder) : [];
+    // Mosaic (grid view) and first links (list view) of the subfolder cards,
+    // only needed when the folder view is rebuilt
+    $rebuild = $offset === 0 && $search === '';
+    $previews = $rebuild ? folderPreviews($pdo, $folder) : [];
+    $links = $rebuild ? folderLinks($pdo, $folder, $sort) : [];
 
     echo json_encode(['bookmarks' => $bookmarks, 'categories' => $uniqueTags, 'folders' => $folders, 'root_count' => $rootCount,
-        'folder_previews' => (object)$previews]);
+        'folder_previews' => (object)$previews, 'folder_links' => (object)$links]);
     exit;
 }
 

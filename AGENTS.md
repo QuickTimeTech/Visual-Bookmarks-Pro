@@ -61,6 +61,7 @@ Every server-side request goes through `fetchRemote()`:
 - `createPreview()` tries, in this order: the YouTube thumbnail (`maxresdefault`, then `mqdefault`, then `hqdefault` with its black bars), the page's og:image or twitter:image, and a thum.io screenshot. thum.io also photographs error pages, so it is only used when the page answers with a status below 400, or with 403 or 429; the URL uses `noanimate/`. Without a preview the client draws a tile with the site icon, or the first letter if there is no icon.
 - `icon.php?d=<domain>&v=2` serves icons through `cachedFavicon()`. Cache file names are HMAC-SHA256 of the domain with the prefix `v2:` and the key `icon_key`; hits are kept 30 days, misses 3 days. Icons of at least 48 px declared by the home page come first, ranked by `iconRank()` (the smallest of at least 96 px, else the largest), then `/favicon.ico`, then the smaller declared icons; SVG is skipped, and at most five URLs are tried.
 - `folderPreviews()` picks up to four links for the mosaic of each folder card, in turn from each branch below the folder. `load` returns them as `folder_previews` for the first page of a folder without a search.
+- `folderLinks()` picks the first twenty links directly inside each subfolder, in the sort order of `bookmarkOrderSql()`, for the folder rows of the list view; `load` returns them as `folder_links` under the same conditions.
 
 
 ---
@@ -70,6 +71,7 @@ Every server-side request goes through `fetchRemote()`:
 - Kept in `localStorage`: `treeOpen` (open tree folders), `appLayout` (grid or list), `sidebarWidth` (200 to 560 px), `sortOrder` (restored only if it matches an option). Wrap new accesses in `try`/`catch`, storage can be unavailable.
 - Breakpoint 992 px (Bootstrap `lg`): above it the tree is a sticky, resizable sidebar; below it an offcanvas panel.
 - Folder mosaics are muted only inside `@media (hover: hover)`, so touch devices show them in full colour.
+- The layout class `list-view-active` sits on both `#folderGrid` and `#bookmarkGrid`. In the list view a folder card becomes a row whose `.folder-peek` strip shows its subfolders (open on click) and the links from `folder_links` (real `<a>` elements with `noopener noreferrer`; the click only counts the visit), followed by "+N more". From 576 px the strip wraps onto two lines, and `layoutPeeks()` hides the chips beyond them and counts them; it runs after rendering, on a layout switch and, one frame later, when the width of `#folderGrid` changes. Below 576 px the strip is one line to swipe through, with a fade at each edge where more follows. In the grid the strip is hidden, so its icons are not loaded; a missing icon becomes the link symbol.
 
 
 ---

@@ -108,6 +108,41 @@ $bookmarkletCode = "javascript:(function(){window.open('{$baseUrl}/save.php?toke
         .list-view-active .card-meta { display: flex; align-items: center; gap: 8px; margin-bottom: 0 !important; }
         .list-view-active .action-buttons { flex-shrink: 0; margin-top: 0 !important; }
 
+        /* Folders in the list view: one row each, the name in a fixed column and
+           the subfolders and links inside as a strip of two lines up to the menu;
+           app.js hides the chips that do not fit and counts them in the last one */
+        .folder-peek { display: none; }
+        #folderGrid.list-view-active { --bs-gutter-y: 0.5rem; }
+        .list-view-active .folder-col { width: 100%; }
+        .list-view-active .folder-card:hover { transform: none; }
+        .list-view-active .folder-mosaic { display: none; }
+        .list-view-active .folder-card .card-caption { flex: 1 1 auto; min-width: 0; padding: 0 !important; }
+        .list-view-active .folder-name { flex: 0 0 clamp(8rem, 22%, 16rem); }
+        .list-view-active .folder-peek { display: flex; flex-wrap: wrap; gap: 6px; flex: 1 1 auto; min-width: 0; margin: 0 4px 0 12px; overflow: hidden; }
+        .list-view-active .folder-peek:empty { display: none; }
+        .peek-item { display: inline-flex; align-items: center; gap: 5px; flex: 0 0 auto; max-width: 14rem; padding: 2px 10px; border-radius: 999px; font-size: 0.85rem; line-height: 1.5;
+            color: var(--bs-body-color); text-decoration: none; cursor: pointer; background: var(--bs-tertiary-bg); border: 1px solid var(--bs-border-color-translucent); }
+        .peek-item:hover { color: var(--bs-primary-text-emphasis); background: var(--bs-primary-bg-subtle); border-color: var(--bs-primary-border-subtle); }
+        .peek-item > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+        .peek-item > img { width: 14px; height: 14px; flex-shrink: 0; border-radius: 3px; }
+        .peek-item > i { flex-shrink: 0; }
+        .peek-folder > i { color: var(--bs-primary); }
+        .peek-item > .bi-link-45deg { color: var(--bs-secondary-color); }
+        .peek-more { color: var(--bs-secondary-color); background: transparent; border-style: dashed; }
+        /* Phones: the strip gets its own line below the name, one line to swipe
+           through; a fade at an edge shows that more follows there */
+        @media (max-width: 575.98px) {
+            .list-view-active .folder-card .card-caption { flex-wrap: wrap; }
+            .list-view-active .folder-name { flex: 1 1 0; }
+            .list-view-active .folder-peek { order: 1; flex-basis: 100%; margin: 6px 0 0; flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none;
+                --fade-start: 0px; --fade-end: 0px;
+                -webkit-mask-image: linear-gradient(to right, transparent, #000 var(--fade-start), #000 calc(100% - var(--fade-end)), transparent);
+                mask-image: linear-gradient(to right, transparent, #000 var(--fade-start), #000 calc(100% - var(--fade-end)), transparent); }
+            .folder-peek::-webkit-scrollbar { display: none; }
+            .folder-peek.fade-start { --fade-start: 2rem; }
+            .folder-peek.fade-end { --fade-end: 3rem; }
+        }
+
         /* General UI Tweaks */
         .badge-soft { font-weight: 500; font-size: 0.75rem; padding: 0.35em 0.65em; }
         .btn-icon-only { width: 32px; height: 32px; padding: 0; display: flex; align-items: center; justify-content: center; border-radius: 8px; color: var(--bs-secondary-color); border: 1px solid transparent; background: transparent; transition: all 0.2s; position: relative; z-index: 2; }

@@ -17,6 +17,7 @@ let folderList = [];         // [{path, count}], count = bookmarks directly insi
 let folderTree = { root: { path: '', name: 'Home', count: 0, total: 0, children: [] }, nodes: new Map() };
 let rootCount = 0;
 let folderPreviews = {};     // raw subfolder path => [{url, image}], up to 4 links for its card
+let folderLinks = {};        // raw subfolder path => [{id, title, url, folderPath}], first links directly inside, for the list view
 let dragPayload = null;      // {type: 'bookmarks', ids} or {type: 'folder', path}
 
 // Read-only guests get no editing controls; the page leaves out their dialogs
@@ -43,7 +44,11 @@ function folderFromApi(stored) { const p = decodeHtml(stored); return p === 'Unc
 function baseName(path) { return path === '' ? 'Home' : path.slice(path.lastIndexOf('/') + 1); }
 function parentPath(path) { const i = path.lastIndexOf('/'); return i < 0 ? '' : path.slice(0, i); }
 function isInside(path, ancestor) { return path === ancestor || path.startsWith(ancestor + '/'); }
-function findBookmark(id) { return allBookmarks.find(b => String(b.id) === String(id)); }
+// Also finds the links on the strips of the folder rows, which can be dragged too
+function findBookmark(id) {
+    const key = String(id);
+    return allBookmarks.find(b => String(b.id) === key) || Object.values(folderLinks).flat().find(b => String(b.id) === key);
+}
 function plural(n, word) { return `${n} ${word}${n === 1 ? '' : 's'}`; }
 
 function normalizeBookmark(b) {
@@ -174,21 +179,87 @@ function mosaicHtml(items) {
     return `<div class="folder-mosaic n${cells.length}">${cells.join('')}</div>`;
 }
 
+// Strip of a folder row in the list view, hidden in the grid: the subfolders
+// and the first links directly inside, each one click away. Subfolders open,
+// links go straight to the site. The last chip counts what is not shown; it
+// is filled in by layoutPeeks().
+const PEEK_FOLDERS = 24, PEEK_LINES = 2;
+function folderPeekHtml(node) {
+    const links = folderLinks[node.path] || [];
+    const items = node.children.slice(0, PEEK_FOLDERS).map(c => {
+        const p = esc(c.path);
+        return `<a class="peek-item peek-folder" data-nav="${p}" data-drop-folder="${p}"${folderDragAttrs(p)} title="${esc(c.name)}"><i class="bi bi-folder-fill"></i><span>${esc(c.name)}</span></a>`;
+    });
+    links.forEach(b => {
+        const id = esc(b.id);
+        let domain = '';
+        try { domain = new URL(b.url).hostname; } catch (e) {}
+        const href = /^https?:\/\//i.test(b.url) ? ` href="${esc(b.url)}" target="_blank" rel="noopener noreferrer"` : '';
+        const drag = canEdit ? ` data-drag-bookmark="${id}" draggable="true"` : '';
+        const icon = domain ? `<img src="${iconUrl(domain)}" alt="" loading="lazy" draggable="false">` : '<i class="bi bi-link-45deg"></i>';
+        items.push(`<a class="peek-item"${href} data-peek-link="${id}"${drag} title="${esc(b.title)}&#10;${esc(b.url)}">${icon}<span>${esc(b.title || domain || b.url)}</span></a>`);
+    });
+    if (!items.length) return '<div class="folder-peek"></div>';
+    items.push('<span class="peek-item peek-more" hidden></span>');
+    return `<div class="folder-peek" data-total="${node.children.length + node.count}">${items.join('')}</div>`;
+}
+
+// From 576 px a strip wraps (CSS): the chips beyond its first two lines are
+// hidden and counted, and the counter has to fit on the second line too.
+// Narrower, it is one line to swipe through, and the counter only covers what
+// the server did not send. Reads and writes are batched over all strips, so
+// the page is laid out about twice, not twice per folder.
+function layoutPeeks() {
+    if (!folderContainer.classList.contains('list-view-active')) return;
+    const strips = [...folderContainer.querySelectorAll('.folder-peek')].filter(el => el.lastElementChild).map(el => {
+        const items = [...el.children], more = items.pop();
+        items.forEach(c => { c.hidden = false; });
+        return { el, items, more, total: Number(el.dataset.total) || 0, shown: items.length, limit: Infinity };
+    });
+    strips.forEach(s => {
+        const cs = getComputedStyle(s.el);
+        if (cs.flexWrap !== 'wrap') return;
+        const first = s.items[0]; // all chips have the same height
+        s.limit = first.offsetTop + (PEEK_LINES - 1) * (first.offsetHeight + (parseFloat(cs.rowGap) || 0)) + 2;
+        s.shown = s.items.filter(c => c.offsetTop <= s.limit).length;
+    });
+    const setMore = s => {
+        s.more.hidden = s.total <= s.shown;
+        s.more.textContent = `+${s.total - s.shown} more`;
+    };
+    strips.forEach(s => { s.items.forEach((c, i) => { c.hidden = i >= s.shown; }); setMore(s); });
+    let crowded = strips.filter(s => s.limit !== Infinity && !s.more.hidden);
+    while (crowded.length) {
+        crowded = crowded.filter(s => s.shown > 0 && s.more.offsetTop > s.limit);
+        crowded.forEach(s => { s.items[--s.shown].hidden = true; setMore(s); });
+    }
+    const fades = strips.map(s => [s.el, s.el.scrollLeft, s.el.scrollWidth - s.el.clientWidth]);
+    fades.forEach(([el, left, max]) => { el.classList.toggle('fade-start', left > 1); el.classList.toggle('fade-end', left < max - 1); });
+}
+function updatePeekFade(el) {
+    const max = el.scrollWidth - el.clientWidth;
+    el.classList.toggle('fade-start', el.scrollLeft > 1);
+    el.classList.toggle('fade-end', el.scrollLeft < max - 1);
+}
+let peekFrame = 0;
+function scheduleLayoutPeeks() { cancelAnimationFrame(peekFrame); peekFrame = requestAnimationFrame(layoutPeeks); }
+
 function folderCardHtml(node) {
     const p = esc(node.path);
     const info = [];
     if (node.children.length) info.push(`<span class="text-nowrap">${plural(node.children.length, 'folder')}</span>`);
     if (node.total || !node.children.length) info.push(`<span class="text-nowrap">${node.total ? plural(node.total, 'link') : 'Empty'}</span>`);
-    return `<div class="col">
+    return `<div class="col folder-col">
         <div class="card bg-body border-0 shadow-sm h-100 folder-card" style="cursor: pointer;"
              data-nav="${p}" data-drop-folder="${p}"${folderDragAttrs(p)}>
             ${mosaicHtml(folderPreviews[node.path] || [])}
             <div class="card-caption d-flex align-items-center px-3 py-2">
                 <i class="bi bi-folder-fill fs-5 text-primary me-2"></i>
-                <div style="min-width:0;" class="me-1">
+                <div style="min-width:0;" class="me-1 folder-name">
                     <h6 class="fw-bold m-0 text-truncate" title="${esc(node.name)}">${esc(node.name)}</h6>
                     <small class="text-muted">${info.join(' · ')}</small>
                 </div>
+                ${folderPeekHtml(node)}
                 ${folderMenuHtml(node.path)}
             </div>
         </div>
@@ -270,6 +341,7 @@ function renderView(bookmarks, reset) {
             subfolders = (folderTree.nodes.get(currentFolder) || folderTree.root).children;
         }
         folderContainer.innerHTML = subfolders.map(folderCardHtml).join('');
+        layoutPeeks();
         if (subfolders.length && bookmarks.length) {
             gridContainer.innerHTML = '<div class="col-12 w-100 mt-2 mb-1"><h6 class="fw-bold text-muted text-uppercase small m-0">Bookmarks</h6></div>';
         }
@@ -327,6 +399,11 @@ async function loadBookmarks(reset = false) {
         folderTree = buildTree(folderList);
         folderPreviews = {};
         Object.entries(data.folder_previews || {}).forEach(([path, items]) => { folderPreviews[folderFromApi(path)] = items; });
+        folderLinks = {};
+        Object.entries(data.folder_links || {}).forEach(([stored, items]) => {
+            const folderPath = folderFromApi(stored);
+            folderLinks[folderPath] = items.map(b => ({ id: b.id, title: decodeHtml(b.title), url: String(b.url || ''), folderPath }));
+        });
         if (currentFolder !== '' && !folderTree.nodes.has(currentFolder)) {
             isLoading = false;
             setCurrentFolder('', true);
@@ -375,6 +452,13 @@ document.addEventListener('click', e => {
     if (toggle) { toggleTreeNode(toggle.dataset.treeToggle); return; }
     const bmAction = t.closest('[data-bm-action]');
     if (bmAction) { handleBookmarkAction(bmAction.dataset.bmAction, bmAction.dataset.id); return; }
+    // A link on a folder strip opens by itself (it is an <a>); only count the visit,
+    // and ignore the second click of a double click, which would open it twice.
+    const peekLink = t.closest('[data-peek-link]');
+    if (peekLink) {
+        if (e.detail > 1) e.preventDefault(); else countVisit(peekLink.dataset.peekLink);
+        return;
+    }
     const nav = t.closest('[data-nav]');
     if (nav) navToFolder(nav.dataset.nav);
 });
@@ -572,14 +656,17 @@ function handleBookmarkAction(action, id) {
     else if (action === 'delete') deleteBookmark(id);
 }
 
+function countVisit(id) {
+    if (!canEdit) return; // visits of read-only guests are not counted
+    api('click', { id });
+    const viewSpan = document.getElementById(`views-${id}`);
+    if (viewSpan) viewSpan.innerText = (parseInt(viewSpan.innerText, 10) || 0) + 1;
+}
+
 function trackAndVisit(id) {
     const b = findBookmark(id);
     if (!b || !/^https?:\/\//i.test(b.url)) return;
-    if (canEdit) { // visits of read-only guests are not counted
-        api('click', { id });
-        const viewSpan = document.getElementById(`views-${id}`);
-        if (viewSpan) viewSpan.innerText = (parseInt(viewSpan.innerText, 10) || 0) + 1;
-    }
+    countVisit(id);
     window.open(b.url, '_blank', 'noopener,noreferrer'); // no Referer: the site must not learn where you came from
 }
 
@@ -720,13 +807,40 @@ async function deleteOfflineBookmarks() {
 }
 
 // --- Misc UI ---
-const savedLayout = localStorage.getItem('appLayout') || 'grid';
-if (savedLayout === 'list') { gridContainer.classList.add('list-view-active'); layoutToggle.innerHTML = '<i class="bi bi-grid fs-5"></i>'; }
-layoutToggle?.addEventListener('click', () => {
-    const isList = gridContainer.classList.toggle('list-view-active');
-    localStorage.setItem('appLayout', isList ? 'list' : 'grid');
-    layoutToggle.innerHTML = isList ? '<i class="bi bi-grid fs-5"></i>' : '<i class="bi bi-list-task fs-5"></i>';
-});
+// Grid or list, for links and folders alike; kept in this browser only
+function setLayout(isList, save = false) {
+    gridContainer.classList.toggle('list-view-active', isList);
+    folderContainer.classList.toggle('list-view-active', isList);
+    if (layoutToggle) layoutToggle.innerHTML = isList ? '<i class="bi bi-grid fs-5"></i>' : '<i class="bi bi-list-task fs-5"></i>';
+    if (save) { try { localStorage.setItem('appLayout', isList ? 'list' : 'grid'); } catch (e) {} }
+    layoutPeeks();
+}
+let savedLayout = 'grid';
+try { savedLayout = localStorage.getItem('appLayout') || 'grid'; } catch (e) {}
+setLayout(savedLayout === 'list');
+layoutToggle?.addEventListener('click', () => setLayout(!gridContainer.classList.contains('list-view-active'), true));
+
+// Strips of the folder rows: fades follow sideways scrolling (phones), and the
+// chips are fitted again when the width changes (window, sidebar, breakpoint).
+// That happens in the next frame, so the new row heights do not feed back into
+// the observer within the same frame.
+document.addEventListener('scroll', e => { if (e.target.classList?.contains('folder-peek')) updatePeekFade(e.target); }, true);
+let peekWidth = -1;
+new ResizeObserver(([entry]) => {
+    if (entry.contentRect.width === peekWidth) return;
+    peekWidth = entry.contentRect.width;
+    scheduleLayoutPeeks();
+}).observe(folderContainer);
+// A site without an icon gets the link symbol, which keeps the chip's size
+folderContainer.addEventListener('error', e => {
+    const img = e.target;
+    if (img.tagName !== 'IMG' || !img.parentElement?.classList.contains('peek-item')) return;
+    const icon = document.createElement('i');
+    icon.className = 'bi bi-link-45deg';
+    img.replaceWith(icon);
+    scheduleLayoutPeeks();
+}, true);
+document.fonts?.ready.then(scheduleLayoutPeeks);
 
 // --- Resizable folder sidebar (large screens only), width kept in this browser only ---
 // The 50vw cap applies while dragging and in CSS, not on load: a page opened in a

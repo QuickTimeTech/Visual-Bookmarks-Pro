@@ -578,6 +578,34 @@ function folderPreviews(PDO $pdo, $parent, $max = 4) {
     return $previews;
 }
 
+// ORDER BY clause for the sort order chosen in the interface.
+function bookmarkOrderSql($sort) {
+    if ($sort === 'views') return 'views DESC, added_at DESC';
+    if ($sort === 'category') return 'category ASC, added_at DESC';
+    return 'added_at DESC';
+}
+
+// The first links directly inside each direct subfolder of $parent, at most
+// $max per subfolder, in the chosen sort order, keyed by stored folder path.
+// The list view shows them next to the folder name.
+function folderLinks(PDO $pdo, $parent, $sort, $max = 20) {
+    $order = bookmarkOrderSql($sort);
+    if ($parent === ROOT_FOLDER) {
+        $stmt = $pdo->prepare("SELECT id, title, url, folder FROM bookmarks WHERE folder IS NOT NULL AND folder NOT IN ('', ?) AND instr(folder, '/') = 0 ORDER BY $order");
+        $stmt->execute([ROOT_FOLDER]);
+    } else {
+        $stmt = $pdo->prepare("SELECT id, title, url, folder FROM bookmarks WHERE substr(folder, 1, length(?) + 1) = ? || '/' AND instr(substr(folder, length(?) + 2), '/') = 0 ORDER BY $order");
+        $stmt->execute([$parent, $parent, $parent]);
+    }
+    $links = [];
+    while ($row = $stmt->fetch(PDO::FETCH_ASSOC)) {
+        $folder = (string)$row['folder'];
+        if (count($links[$folder] ?? []) >= $max) continue;
+        $links[$folder][] = ['id' => $row['id'], 'title' => $row['title'], 'url' => $row['url']];
+    }
+    return $links;
+}
+
 function faviconBytes($url) {
     $r = fetchRemote($url, 500000, 5);
     $ok = $r && $r['status'] >= 200 && $r['status'] < 300 && $r['body'] !== '' && imageExtension($r['body']);
