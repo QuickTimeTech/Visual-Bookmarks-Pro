@@ -488,6 +488,12 @@ document.addEventListener('click', e => {
     if (nav) navToFolder(nav.dataset.nav);
 });
 
+// A middle click opens a strip link in a new tab without a click event; count it too
+document.addEventListener('auxclick', e => {
+    const peekLink = e.button === 1 ? e.target.closest('[data-peek-link]') : null;
+    if (peekLink) countVisit(peekLink.dataset.peekLink);
+});
+
 document.addEventListener('dblclick', e => {
     if (e.target.closest('.bulk-checkbox-container, .action-buttons')) return;
     const card = e.target.closest('[data-visit]');
