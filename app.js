@@ -17,7 +17,7 @@ let folderList = [];         // [{path, count}], count = bookmarks directly insi
 let folderTree = { root: { path: '', name: 'Home', count: 0, total: 0, children: [] }, nodes: new Map() };
 let rootCount = 0;
 let folderPreviews = {};     // raw subfolder path => [{url, image}], up to 4 links for its card
-let folderLinks = {};        // raw subfolder path => [{id, title, url, folderPath}], first links directly inside, for the list view
+let folderLinks = {};        // raw subfolder path => [{id, title, url, folderPath}], links of its subtree in row order, for the list view
 let dragPayload = null;      // {type: 'bookmarks', ids} or {type: 'folder', path}
 
 // Read-only guests get no editing controls; the page leaves out their dialogs
@@ -179,29 +179,48 @@ function mosaicHtml(items) {
     return `<div class="folder-mosaic n${cells.length}">${cells.join('')}</div>`;
 }
 
-// Strip of a folder row in the list view, hidden in the grid: the subfolders
-// and the first links directly inside, each one click away. Subfolders open,
-// links go straight to the site. The last chip counts what is not shown; it
-// is filled in by layoutPeeks().
-const PEEK_FOLDERS = 24, PEEK_LINES = 2;
+// Strip of a folder row in the list view, hidden in the grid: everything in the
+// folder's subtree, each one click away. First the folder's own links, then
+// each subfolder as a chip followed by its content, depth first, the same
+// order the server picked the links in. Subfolders open, links go straight to
+// the site; a little space separates the groups. The last chip counts what is
+// not shown; layoutPeeks() fills it in.
+const PEEK_ITEMS = 40, PEEK_LINES = 2;
+function peekFolderHtml(c, cls) {
+    const p = esc(c.path);
+    return `<a class="peek-item peek-folder${cls}" data-nav="${p}" data-drop-folder="${p}"${folderDragAttrs(p)} title="${p}"><i class="bi bi-folder-fill"></i><span>${esc(c.name)}</span></a>`;
+}
+function peekLinkHtml(b, cls) {
+    const id = esc(b.id);
+    let domain = '';
+    try { domain = new URL(b.url).hostname; } catch (e) {}
+    const href = /^https?:\/\//i.test(b.url) ? ` href="${esc(b.url)}" target="_blank" rel="noopener noreferrer"` : '';
+    const drag = canEdit ? ` data-drag-bookmark="${id}" draggable="true"` : '';
+    const icon = domain ? `<img src="${iconUrl(domain)}" alt="" loading="lazy" draggable="false">` : '<i class="bi bi-link-45deg"></i>';
+    return `<a class="peek-item${cls}"${href} data-peek-link="${id}"${drag} title="${esc(b.title)}&#10;${esc(b.url)}">${icon}<span>${esc(b.title || domain || b.url)}</span></a>`;
+}
 function folderPeekHtml(node) {
-    const links = folderLinks[node.path] || [];
-    const items = node.children.slice(0, PEEK_FOLDERS).map(c => {
-        const p = esc(c.path);
-        return `<a class="peek-item peek-folder" data-nav="${p}" data-drop-folder="${p}"${folderDragAttrs(p)} title="${esc(c.name)}"><i class="bi bi-folder-fill"></i><span>${esc(c.name)}</span></a>`;
-    });
-    links.forEach(b => {
-        const id = esc(b.id);
-        let domain = '';
-        try { domain = new URL(b.url).hostname; } catch (e) {}
-        const href = /^https?:\/\//i.test(b.url) ? ` href="${esc(b.url)}" target="_blank" rel="noopener noreferrer"` : '';
-        const drag = canEdit ? ` data-drag-bookmark="${id}" draggable="true"` : '';
-        const icon = domain ? `<img src="${iconUrl(domain)}" alt="" loading="lazy" draggable="false">` : '<i class="bi bi-link-45deg"></i>';
-        items.push(`<a class="peek-item"${href} data-peek-link="${id}"${drag} title="${esc(b.title)}&#10;${esc(b.url)}">${icon}<span>${esc(b.title || domain || b.url)}</span></a>`);
-    });
-    if (!items.length) return '<div class="folder-peek"></div>';
+    const linksIn = new Map(); // folder path => its links, in the order the server sent them
+    (folderLinks[node.path] || []).forEach(b => { if (!linksIn.has(b.folderPath)) linksIn.set(b.folderPath, []); linksIn.get(b.folderPath).push(b); });
+    const seq = [];
+    (function walk(folder) {
+        for (const b of linksIn.get(folder.path) || []) {
+            if (seq.length >= PEEK_ITEMS) return;
+            seq.push({ link: b });
+        }
+        for (const c of folder.children) {
+            if (seq.length >= PEEK_ITEMS) return;
+            // a new group starts, unless the chip before is this folder's parent
+            const last = seq[seq.length - 1];
+            if (last && !(last.folder && last.folder.path === folder.path)) last.groupEnd = true;
+            seq.push({ folder: c });
+            walk(c);
+        }
+    })(node);
+    if (!seq.length) return '<div class="folder-peek"></div>';
+    const items = seq.map(it => it.folder ? peekFolderHtml(it.folder, it.groupEnd ? ' peek-group-end' : '') : peekLinkHtml(it.link, it.groupEnd ? ' peek-group-end' : ''));
     items.push('<span class="peek-item peek-more" hidden></span>');
-    return `<div class="folder-peek" data-total="${node.children.length + node.count}">${items.join('')}</div>`;
+    return `<div class="folder-peek" data-total="${countSubfolders(node) + node.total}">${items.join('')}</div>`;
 }
 
 // From 576 px a strip wraps (CSS): the chips beyond its first two lines are
@@ -211,6 +230,11 @@ function folderPeekHtml(node) {
 // the page is laid out about twice, not twice per folder.
 function layoutPeeks() {
     if (!folderContainer.classList.contains('list-view-active')) return;
+    // Name column: as wide as the widest name or count line among the rows, so
+    // the strips start right after it and still line up (CSS caps the width)
+    folderContainer.style.removeProperty('--folder-name-width');
+    const widest = Math.max(0, ...[...folderContainer.querySelectorAll('.folder-name')].map(n => n.getBoundingClientRect().width));
+    if (widest) folderContainer.style.setProperty('--folder-name-width', `${Math.ceil(widest)}px`);
     const strips = [...folderContainer.querySelectorAll('.folder-peek')].filter(el => el.lastElementChild).map(el => {
         const items = [...el.children], more = items.pop();
         items.forEach(c => { c.hidden = false; });
@@ -401,8 +425,9 @@ async function loadBookmarks(reset = false) {
         Object.entries(data.folder_previews || {}).forEach(([path, items]) => { folderPreviews[folderFromApi(path)] = items; });
         folderLinks = {};
         Object.entries(data.folder_links || {}).forEach(([stored, items]) => {
-            const folderPath = folderFromApi(stored);
-            folderLinks[folderPath] = items.map(b => ({ id: b.id, title: decodeHtml(b.title), url: String(b.url || ''), folderPath }));
+            folderLinks[folderFromApi(stored)] = items.map(b => ({
+                id: b.id, title: decodeHtml(b.title), url: String(b.url || ''), folderPath: folderFromApi(b.folder || stored),
+            }));
         });
         if (currentFolder !== '' && !folderTree.nodes.has(currentFolder)) {
             isLoading = false;

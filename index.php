@@ -117,10 +117,11 @@ $bookmarkletCode = "javascript:(function(){window.open('{$baseUrl}/save.php?toke
         .list-view-active .folder-card:hover { transform: none; }
         .list-view-active .folder-mosaic { display: none; }
         .list-view-active .folder-card .card-caption { flex: 1 1 auto; min-width: 0; padding: 0 !important; }
-        .list-view-active .folder-name { flex: 0 0 clamp(8rem, 22%, 16rem); }
+        /* As wide as the widest name or count line of the rows (measured in app.js), at most 16rem */
+        .list-view-active .folder-name { flex: 0 0 auto; width: var(--folder-name-width, max-content); max-width: min(16rem, 40%); }
         .list-view-active .folder-peek { display: flex; flex-wrap: wrap; gap: 6px; flex: 1 1 auto; min-width: 0; margin: 0 4px 0 12px; overflow: hidden; }
         .list-view-active .folder-peek:empty { display: none; }
-        .peek-item { display: inline-flex; align-items: center; gap: 5px; flex: 0 0 auto; max-width: 14rem; padding: 2px 10px; border-radius: 999px; font-size: 0.85rem; line-height: 1.5;
+        .peek-item { display: inline-flex; align-items: center; gap: 5px; flex: 0 0 auto; max-width: 10rem; padding: 2px 10px; border-radius: 999px; font-size: 0.85rem; line-height: 1.5;
             color: var(--bs-body-color); text-decoration: none; cursor: pointer; background: var(--bs-tertiary-bg); border: 1px solid var(--bs-border-color-translucent); }
         .peek-item:hover { color: var(--bs-primary-text-emphasis); background: var(--bs-primary-bg-subtle); border-color: var(--bs-primary-border-subtle); }
         .peek-item > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -129,11 +130,14 @@ $bookmarkletCode = "javascript:(function(){window.open('{$baseUrl}/save.php?toke
         .peek-folder > i { color: var(--bs-primary); }
         .peek-item > .bi-link-45deg { color: var(--bs-secondary-color); }
         .peek-more { color: var(--bs-secondary-color); background: transparent; border-style: dashed; }
+        /* Space between the groups: own links, then each subfolder with its content.
+           On the chip before the gap, so a group starting a new line is not indented */
+        .peek-group-end { margin-right: 10px; }
         /* Phones: the strip gets its own line below the name, one line to swipe
            through; a fade at an edge shows that more follows there */
         @media (max-width: 575.98px) {
             .list-view-active .folder-card .card-caption { flex-wrap: wrap; }
-            .list-view-active .folder-name { flex: 1 1 0; }
+            .list-view-active .folder-name { flex: 1 1 0; max-width: none; }
             .list-view-active .folder-peek { order: 1; flex-basis: 100%; margin: 6px 0 0; flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none;
                 --fade-start: 0px; --fade-end: 0px;
                 -webkit-mask-image: linear-gradient(to right, transparent, #000 var(--fade-start), #000 calc(100% - var(--fade-end)), transparent);

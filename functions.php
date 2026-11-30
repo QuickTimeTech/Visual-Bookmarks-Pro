@@ -585,25 +585,60 @@ function bookmarkOrderSql($sort) {
     return 'added_at DESC';
 }
 
-// The first links directly inside each direct subfolder of $parent, at most
-// $max per subfolder, in the chosen sort order, keyed by stored folder path.
-// The list view shows them next to the folder name.
-function folderLinks(PDO $pdo, $parent, $sort, $max = 20) {
+// Links for the folder rows of the list view: for each direct subfolder of
+// $parent up to $max links from its whole subtree, in the order the row shows
+// them: the folder's own links in the chosen sort order, then each of its
+// subfolders by name with everything inside, depth first. Keyed by stored
+// subfolder path; every link names the folder it is in.
+function folderLinks(PDO $pdo, $parent, $sort, $max = 30) {
     $order = bookmarkOrderSql($sort);
     if ($parent === ROOT_FOLDER) {
-        $stmt = $pdo->prepare("SELECT id, title, url, folder FROM bookmarks WHERE folder IS NOT NULL AND folder NOT IN ('', ?) AND instr(folder, '/') = 0 ORDER BY $order");
-        $stmt->execute([ROOT_FOLDER]);
+        $folders = $pdo->prepare("SELECT name FROM folders WHERE name NOT IN ('', ?)");
+        $folders->execute([ROOT_FOLDER]);
+        $links = $pdo->prepare("SELECT id, title, url, folder FROM bookmarks WHERE folder IS NOT NULL AND folder NOT IN ('', ?) ORDER BY $order");
+        $links->execute([ROOT_FOLDER]);
+        $top = '';
     } else {
-        $stmt = $pdo->prepare("SELECT id, title, url, folder FROM bookmarks WHERE substr(folder, 1, length(?) + 1) = ? || '/' AND instr(substr(folder, length(?) + 2), '/') = 0 ORDER BY $order");
-        $stmt->execute([$parent, $parent, $parent]);
+        $folders = $pdo->prepare("SELECT name FROM folders WHERE substr(name, 1, length(?) + 1) = ? || '/'");
+        $folders->execute([$parent, $parent]);
+        $links = $pdo->prepare("SELECT id, title, url, folder FROM bookmarks WHERE substr(folder, 1, length(?) + 1) = ? || '/' ORDER BY $order");
+        $links->execute([$parent, $parent]);
+        $top = $parent;
     }
-    $links = [];
-    while ($row = $stmt->fetch(PDO::FETCH_ASSOC)) {
+    // Subfolders of each folder, by name like the tree in the interface
+    $leaf = fn($path) => html_entity_decode(($i = strrpos($path, '/')) === false ? $path : substr($path, $i + 1), ENT_QUOTES | ENT_HTML5, 'UTF-8');
+    $children = [];
+    foreach ($folders->fetchAll(PDO::FETCH_COLUMN) as $name) {
+        $name = (string)$name;
+        $i = strrpos($name, '/');
+        $children[$i === false ? '' : substr($name, 0, $i)][] = $name;
+    }
+    foreach ($children as &$list) usort($list, fn($a, $b) => strnatcasecmp($leaf($a), $leaf($b)));
+    unset($list);
+    // Own links of each folder; no row shows more than $max of them
+    $own = [];
+    while ($row = $links->fetch(PDO::FETCH_ASSOC)) {
         $folder = (string)$row['folder'];
-        if (count($links[$folder] ?? []) >= $max) continue;
-        $links[$folder][] = ['id' => $row['id'], 'title' => $row['title'], 'url' => $row['url']];
+        if (count($own[$folder] ?? []) >= $max) continue;
+        $own[$folder][] = ['id' => $row['id'], 'title' => $row['title'], 'url' => $row['url'], 'folder' => $folder];
     }
-    return $links;
+    $result = [];
+    foreach ($children[$top] ?? [] as $child) {
+        $picked = [];
+        $walk = function ($folder) use (&$walk, &$picked, $own, $children, $max) {
+            foreach ($own[$folder] ?? [] as $link) {
+                if (count($picked) >= $max) return;
+                $picked[] = $link;
+            }
+            foreach ($children[$folder] ?? [] as $sub) {
+                if (count($picked) >= $max) return;
+                $walk($sub);
+            }
+        };
+        $walk($child);
+        $result[$child] = $picked;
+    }
+    return $result;
 }
 
 function faviconBytes($url) {
