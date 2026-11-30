@@ -457,6 +457,7 @@ function navToFolder(path) {
     if (path !== '') { openFolders.add(path); saveOpenFolders(); } // show its subfolders in the tree
     document.getElementById('searchInput').value = '';
     bootstrap.Offcanvas.getInstance(document.getElementById('folderSidebar'))?.hide();
+    window.scrollTo({ top: 0, behavior: 'instant' }); // every folder opens at the top
     loadBookmarks(true);
 }
 window.addEventListener('popstate', () => { currentFolder = folderFromHash(); revealFolder(currentFolder); loadBookmarks(true); });
